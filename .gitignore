@@ -1,0 +1,6 @@
+node_modules/
+.qoder/
+.env
+.DS_Store
+Thumbs.db
+*.log

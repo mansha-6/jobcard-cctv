@@ -1,0 +1,12 @@
+{
+  "name": "jobcard-cctv-demo",
+  "version": "1.0.0",
+  "description": "Demo: Job Card system with time-limited live CCTV viewing links for vehicle service centers",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

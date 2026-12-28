@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Customer Portal — Watch Your Vehicle Live</title>
+<link rel="stylesheet" href="styles.css">
+<script src="theme.js"></script>
+</head>
+<body>
+<header>
+  <h1>🔧 JobCard<span class="dot">·</span>CCTV <span class="sub">customer portal</span></h1>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="owner.html">Service Owner</a>
+    <a href="customer.html" class="active">Customer</a>
+  </nav>
+</header>
+<main style="max-width:820px">
+  <div class="card">
+    <h2>Find my service jobs</h2>
+    <p class="muted">Enter the phone number you provided to the service center.</p>
+    <div class="row mt">
+      <input id="phone" placeholder="Your phone number" style="flex:1;min-width:200px;max-width:340px" onkeydown="if(event.key==='Enter')lookup()">
+      <button class="btn" onclick="lookup()">Find My Jobs</button>
+    </div>
+  </div>
+
+  <div id="results" class="mt"></div>
+
+  <div class="card mt">
+    <h2>Have a direct link?</h2>
+    <p class="muted">Customers normally arrive here via the SMS/WhatsApp link. You can also paste a viewing link token below:</p>
+    <div class="row mt">
+      <input id="directUrl" placeholder="Paste full watch link…" style="flex:1;min-width:200px">
+      <button class="btn secondary" onclick="openDirect()">Open</button>
+    </div>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2600);
+}
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m > 0 ? `${m}m ${String(s).padStart(2,'0')}s` : `${s}s`;
+}
+
+async function lookup() {
+  const phone = $('phone').value.trim();
+  if (!phone) return toast('⚠️ Enter your phone number');
+  const r = await fetch('/api/my-jobs?phone=' + encodeURIComponent(phone));
+  const data = await r.json();
+  if (!data.jobs || !data.jobs.length) {
+    $('results').innerHTML = `<div class="card"><p class="muted">No jobs found for this number.</p></div>`;
+    return;
+  }
+  $('results').innerHTML = data.jobs.map(j => {
+    let action = '';
+    if (j.status === 'completed') {
+      action = `<span class="badge grey">JOB COMPLETED</span><p class="muted mt">Your vehicle is ready. The live viewing link has been closed.</p>`;
+    } else if (j.link && j.link.state === 'active') {
+      action = `<span class="badge green">● LIVE NOW · ${fmtTime(j.link.remainingSeconds)} remaining</span>
+        <div class="row mt"><a class="btn" href="${j.link.url}">▶ Watch My Vehicle Live</a></div>`;
+    } else if (j.link && j.link.state === 'expired') {
+      action = `<span class="badge red">LINK EXPIRED</span><p class="muted mt">Your 1-hour viewing window has ended. Ask the service center for a new link if needed.</p>`;
+    } else if (j.link && j.link.state === 'revoked') {
+      action = `<span class="badge amber">LINK REVOKED</span><p class="muted mt">This link was cancelled by the service center.</p>`;
+    } else {
+      action = `<span class="badge grey">NO LINK</span><p class="muted mt">The center hasn't generated a viewing link for this job yet.</p>`;
+    }
+    return `<div class="card mt">
+      <div class="row"><h3>${j.model} <span class="muted">(${j.vehicleType} · ${j.plate})</span></h3>
+        <div class="spacer"></div><span class="badge blue">${j.id}</span></div>
+      <p class="muted mt">📍 ${j.centerName} — ${j.bayName}<br>🛠 ${j.service} · ETA ${j.etaMinutes} min</p>
+      <div class="mt">${action}</div>
+    </div>`;
+  }).join('');
+}
+
+function openDirect() {
+  const v = $('directUrl').value.trim();
+  if (!v) return toast('⚠️ Paste a watch link first');
+  if (v.includes('link=')) location.href = v.startsWith('http') ? v : '/' + v.replace(/^\//,'');
+  else location.href = '/watch.html?link=' + encodeURIComponent(v);
+}
+</script>
+</body>
+</html>

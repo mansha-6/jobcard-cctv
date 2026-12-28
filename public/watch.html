@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Bay View</title>
+<link rel="stylesheet" href="styles.css">
+<script src="theme.js"></script>
+<style>
+  .watch-wrap { display: grid; grid-template-columns: 1fr 300px; gap: 16px; align-items: start; }
+  @media (max-width: 960px) { .watch-wrap { grid-template-columns: 1fr; } }
+  .feed {
+    position: relative; background: #000; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border); aspect-ratio: 16/9;
+  }
+  .feed canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .blocked {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    background: repeating-linear-gradient(45deg, #12161f, #12161f 22px, #0d111a 22px, #0d111a 44px);
+    padding: 30px;
+  }
+  .blocked .icon { font-size: 52px; margin-bottom: 14px; }
+  .blocked h2 { font-size: 22px; margin-bottom: 8px; }
+  .blocked p { color: var(--muted); max-width: 420px; line-height: 1.6; }
+  .exp-bar { height: 4px; background: var(--panel-2); border-radius: 2px; overflow: hidden; margin-top: 10px; }
+  .exp-bar > div { height: 100%; background: var(--green); transition: width 1s linear, background .5s; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔧 JobCard<span class="dot">·</span>CCTV <span class="sub">live bay view</span></h1>
+  <nav><a href="customer.html">← Back to Customer Portal</a></nav>
+</header>
+<main>
+  <div id="loading" class="card" style="text-align:center;padding:60px">
+    <p class="muted">Validating your secure viewing link…</p>
+  </div>
+
+  <div id="content" style="display:none">
+    <div class="watch-wrap">
+      <div>
+        <div class="feed">
+          <canvas id="cam" width="960" height="540"></canvas>
+          <div class="blocked" id="blocked" style="display:none">
+            <div class="icon">⛔</div>
+            <h2 id="blockedTitle">Link Expired</h2>
+            <p id="blockedMsg"></p>
+            <div class="row mt"><a class="btn secondary" href="customer.html">Back to Customer Portal</a></div>
+          </div>
+        </div>
+        <div class="card mt">
+          <div class="row">
+            <span class="badge red" id="liveBadge">● LIVE</span>
+            <strong id="camName">Camera</strong>
+            <div class="spacer"></div>
+            <span class="muted" id="windowLabel">Viewing window closes in</span>
+            <span class="countdown" id="countdown" style="font-size:18px;color:var(--green)">--:--</span>
+          </div>
+          <div class="exp-bar"><div id="expFill" style="width:100%"></div></div>
+          <p class="muted mt">The link is single-purpose and time-limited. After expiry the feed is permanently inaccessible — request a fresh link from your service center if your vehicle is still in the bay.</p>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Your Job Card</h2>
+        <div id="jobInfo"></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+/* ---------- link validation & session control ---------- */
+const params = new URLSearchParams(location.search);
+const token = params.get('link');
+let session = null, pollTimer = null, countdownTimer = null, raf = null;
+
+async function init() {
+  if (!token) return block('Invalid Link', 'This viewing URL is missing its security token.');
+  const r = await fetch('/api/links/' + encodeURIComponent(token));
+  const v = await r.json();
+  if (v.status !== 'active') {
+    return block(
+      v.status === 'expired' ? 'Link Expired' : v.status === 'revoked' ? 'Link Revoked' : 'Invalid Link',
+      v.reason || 'This viewing link is not valid.'
+    );
+  }
+  session = v;
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('content').style.display = 'block';
+  renderJob(v.job);
+  startFeed(v.job);
+  tickCountdown();
+  // Smooth 1s countdown + 2s server re-validation so revoke/complete/reset blocks the feed promptly.
+  countdownTimer = setInterval(() => {
+    if (session && session.remainingSeconds > 0) session.remainingSeconds -= 1;
+    tickCountdown();
+  }, 1000);
+  pollTimer = setInterval(revalidate, 2000);
+}
+
+async function revalidate() {
+  try {
+    const r = await fetch('/api/links/' + encodeURIComponent(token));
+    const v = await r.json();
+    if (v.status !== 'active') {
+      clearInterval(pollTimer);
+      clearInterval(countdownTimer);
+      if (raf) cancelAnimationFrame(raf);
+      if (v.job) renderJob(v.job);
+      block(v.status === 'expired' ? 'Link Expired' : v.status === 'revoked' ? 'Link Revoked' : 'Invalid Link',
+            v.reason || 'Access to this feed has ended.');
+    } else {
+      session = v;
+      tickCountdown();
+    }
+  } catch (e) { /* transient — next poll retries */ }
+}
+
+function tickCountdown() {
+  const rem = Math.max(0, session.remainingSeconds);
+  const total = session.exp - (session.exp - rem); // iat-ish; use exp window
+  const h = String(Math.floor(rem / 3600)).padStart(2, '0');
+  const m = String(Math.floor((rem % 3600) / 60)).padStart(2, '0');
+  const s = String(rem % 60).padStart(2, '0');
+  const el = document.getElementById('countdown');
+  el.textContent = `${h}:${m}:${s}`;
+  el.style.color = rem < 300 ? 'var(--red)' : rem < 900 ? 'var(--amber)' : 'var(--green)';
+  const pct = Math.min(100, (rem / 3600) * 100);
+  const fill = document.getElementById('expFill');
+  fill.style.width = Math.max(pct, rem > 0 ? 2 : 0) + '%';
+  fill.style.background = rem < 300 ? 'var(--red)' : rem < 900 ? 'var(--amber)' : 'var(--green)';
+  if (rem <= 0) revalidate();
+}
+
+function block(title, msg) {
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('content').style.display = 'block';
+  document.querySelector('.watch-wrap').innerHTML = `
+    <div class="feed" style="grid-column:1/-1;aspect-ratio:21/9">
+      <div class="blocked" style="display:flex">
+        <div class="icon">⛔</div>
+        <h2>${title}</h2>
+        <p>${msg}</p>
+        <div class="row mt"><a class="btn secondary" href="customer.html">Back to Customer Portal</a></div>
+      </div>
+    </div>`;
+}
+
+// Mid-session expiry: keep the video frame but overlay the blocked panel & clear active countdown
+function blockOverlay(title, msg) {
+  const b = document.getElementById('blocked');
+  document.getElementById('blockedTitle').textContent = title;
+  document.getElementById('blockedMsg').textContent = msg;
+  b.style.display = 'flex';
+  document.getElementById('liveBadge').style.display = 'none';
+  const lbl = document.getElementById('windowLabel');
+  if (lbl) lbl.textContent = 'Viewing window closed';
+  const cd = document.getElementById('countdown');
+  if (cd) { cd.textContent = '00:00:00'; cd.style.color = 'var(--red)'; }
+  const fill = document.getElementById('expFill');
+  if (fill) { fill.style.width = '0%'; fill.style.background = 'var(--red)'; }
+}
+const _block = block;
+block = function (title, msg) {
+  if (session && document.getElementById('blocked')) return blockOverlay(title, msg);
+  _block(title, msg);
+};
+
+function renderJob(j) {
+  document.getElementById('camName').textContent = `${j.centerName} — ${j.bayName} · ${j.camera}`;
+  document.getElementById('jobInfo').innerHTML = `
+    <h3>${j.model}</h3>
+    <p class="muted">${j.vehicleType} · <span class="mono">${j.plate}</span></p>
+    <table class="mt">
+      <tr><td class="muted">Job Card</td><td><strong>${j.id}</strong></td></tr>
+      <tr><td class="muted">Service</td><td>${j.service}</td></tr>
+      <tr><td class="muted">Location</td><td>${j.centerName}</td></tr>
+      <tr><td class="muted">Bay</td><td>${j.bayName}</td></tr>
+      <tr><td class="muted">Camera</td><td>${j.camera}</td></tr>
+      <tr><td class="muted">ETA</td><td>~${j.etaMinutes} min</td></tr>
+      <tr><td class="muted">Status</td><td><span class="badge ${j.status === 'completed' ? 'grey' : 'blue'}">${j.status.toUpperCase()}</span></td></tr>
+    </table>
+    <p class="muted mt">👋 Hello ${j.customerName}, this private feed shows your vehicle in ${j.bayName}.</p>`;
+}
+
+/* ---------- simulated CCTV feed (stands in for real HLS/WebRTC stream) ---------- */
+function startFeed(job) {
+  const cv = document.getElementById('cam'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const isBike = /bike|scooter/i.test(job.vehicleType);
+  const t0 = performance.now();
+
+  function drawMechanic(x, y, phase, flip) {
+    ctx.save(); ctx.translate(x, y); if (flip) ctx.scale(-1, 1);
+    const bob = Math.sin(phase) * 3;
+    // legs
+    ctx.strokeStyle = '#27408b'; ctx.lineWidth = 9; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(-9, 78 + Math.sin(phase) * 3); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(9, 78 - Math.sin(phase) * 3); ctx.stroke();
+    // body (coverall)
+    ctx.fillStyle = '#3457b2';
+    ctx.beginPath(); ctx.roundRect(-14, -6 + bob, 28, 52, 8); ctx.fill();
+    // arm working
+    ctx.strokeStyle = '#3457b2'; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(8, 4 + bob);
+    ctx.lineTo(28 + Math.cos(phase * 2) * 8, 24 + Math.sin(phase * 2) * 10); ctx.stroke();
+    // head + cap
+    ctx.fillStyle = '#e0ac69';
+    ctx.beginPath(); ctx.arc(0, -20 + bob, 12, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#c0392b';
+    ctx.beginPath(); ctx.arc(0, -24 + bob, 12, Math.PI, 0); ctx.fill();
+    ctx.fillRect(-12, -26 + bob, 24, 5);
+    ctx.restore();
+  }
+
+  function drawCar(cx, cy, up) {
+    ctx.save(); ctx.translate(cx, cy + (up ? -46 : 0));
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    ctx.beginPath(); ctx.ellipse(0, 78, 210, 18, 0, 0, Math.PI * 2); ctx.fill();
+    // body
+    const g = ctx.createLinearGradient(0, -40, 0, 60);
+    g.addColorStop(0, '#8f9bb3'); g.addColorStop(1, '#4c5a75');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.roundRect(-200, 10, 400, 52, 16); ctx.fill();
+    // cabin
+    ctx.beginPath(); ctx.moveTo(-110, 12); ctx.lineTo(-70, -42);
+    ctx.lineTo(80, -42); ctx.lineTo(130, 12); ctx.closePath(); ctx.fill();
+    // windows
+    ctx.fillStyle = '#1c2740';
+    ctx.beginPath(); ctx.moveTo(-92, 8); ctx.lineTo(-62, -34); ctx.lineTo(-6, -34); ctx.lineTo(-6, 8); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(6, 8); ctx.lineTo(6, -34); ctx.lineTo(70, -34); ctx.lineTo(108, 8); ctx.closePath(); ctx.fill();
+    // wheels
+    ctx.fillStyle = '#11151f';
+    [-125, 125].forEach(wx => {
+      ctx.beginPath(); ctx.arc(wx, 62, 30, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#5a6478';
+      ctx.beginPath(); ctx.arc(wx, 62, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#11151f';
+    });
+    // open hood (service in progress)
+    ctx.strokeStyle = '#66748f'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(-200, 14); ctx.lineTo(-262, -30); ctx.stroke();
+    ctx.fillStyle = '#77839c';
+    ctx.beginPath(); ctx.moveTo(-198, 10); ctx.lineTo(-268, -34); ctx.lineTo(-258, -44); ctx.lineTo(-190, 2); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBike(cx, cy) {
+    ctx.save(); ctx.translate(cx, cy);
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    ctx.beginPath(); ctx.ellipse(0, 70, 130, 12, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#11151f'; ctx.lineWidth = 10;
+    [-80, 80].forEach(wx => { ctx.beginPath(); ctx.arc(wx, 40, 34, 0, Math.PI * 2); ctx.stroke(); });
+    ctx.strokeStyle = '#b03a2e'; ctx.lineWidth = 12; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-80, 40); ctx.lineTo(-20, -6); ctx.lineTo(50, -6); ctx.lineTo(80, 40); ctx.stroke();
+    ctx.fillStyle = '#2c3e50';
+    ctx.beginPath(); ctx.roundRect(-40, -30, 70, 22, 8); ctx.fill();
+    ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(50, -6); ctx.lineTo(66, -50); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(48, -50); ctx.lineTo(84, -50); ctx.stroke();
+    ctx.restore();
+  }
+
+  function frame(now) {
+    const t = (now - t0) / 1000;
+    // background wall + floor
+    ctx.fillStyle = '#232a3a'; ctx.fillRect(0, 0, W, H * 0.55);
+    ctx.fillStyle = '#3a4152'; ctx.fillRect(0, H * 0.55, W, H * 0.45);
+    // wall details: toolbox, poster, lift column
+    ctx.fillStyle = '#c0392b'; ctx.fillRect(40, H * 0.34, 110, H * 0.21);
+    ctx.fillStyle = '#922b21'; for (let i = 0; i < 4; i++) ctx.fillRect(46, H * 0.36 + i * 26, 98, 8);
+    ctx.fillStyle = '#2e4a7d'; ctx.fillRect(W - 190, H * 0.12, 130, 90);
+    ctx.fillStyle = '#dfe6f2'; ctx.font = 'bold 20px Consolas';
+    ctx.fillText('SERVICE BAY', W - 182, H * 0.12 + 38);
+    ctx.fillStyle = '#54607a'; ctx.fillRect(W * 0.5 - 24, H * 0.18, 48, H * 0.37);
+    // lift arms + vehicle
+    const up = true;
+    ctx.fillStyle = '#6b7690';
+    ctx.fillRect(W * 0.5 - 200, H * 0.52, 400, 14);
+    if (isBike) drawBike(W * 0.5, H * 0.42);
+    else drawCar(W * 0.5, H * 0.40, up);
+    // mechanics
+    drawMechanic(W * 0.5 - 270, H * 0.55, t * 3.2, false);
+    drawMechanic(W * 0.5 + 265, H * 0.57, t * 2.6 + 1.7, true);
+    // occasional spark under hood
+    if (Math.sin(t * 1.7) > 0.93) {
+      ctx.fillStyle = 'rgba(255,220,120,' + (0.5 + Math.random() * 0.5) + ')';
+      ctx.beginPath(); ctx.arc(W * 0.5 - 240, H * 0.42, 5 + Math.random() * 7, 0, Math.PI * 2); ctx.fill();
+    }
+    // CCTV look: noise + scanlines + vignette
+    ctx.fillStyle = 'rgba(255,255,255,0.018)';
+    for (let i = 0; i < 90; i++) ctx.fillRect(Math.random() * W, Math.random() * H, 2, 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.14)';
+    for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1.5);
+    const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.5)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+    // OSD
+    ctx.font = 'bold 22px Consolas'; ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${job.camera} · ${job.bayName}`, 22, 38);
+    ctx.fillText(new Date().toLocaleString('en-GB'), 22, H - 20);
+    if (Math.floor(t * 1.2) % 2 === 0) {
+      ctx.fillStyle = '#ff3b30'; ctx.beginPath(); ctx.arc(W - 44, 30, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText('REC', W - 110, 38);
+      ctx.fillText('LIVE', W - 34 - 86, H - 20);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+  raf = requestAnimationFrame(frame);
+}
+
+init();
+</script>
+</body>
+</html>

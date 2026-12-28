@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Service Owner Portal — Job Cards & CCTV Links</title>
+<link rel="stylesheet" href="styles.css">
+<script src="theme.js"></script>
+</head>
+<body>
+<header>
+  <h1>🔧 JobCard<span class="dot">·</span>CCTV <span class="sub">service owner portal</span></h1>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="owner.html" class="active">Service Owner</a>
+    <a href="customer.html">Customer</a>
+  </nav>
+</header>
+<main>
+  <div class="grid cols-2" style="align-items:start">
+    <!-- New job card form -->
+    <div class="card">
+      <h2>New Job Card</h2>
+      <label>Service Center</label>
+      <select id="centerSel"></select>
+      <label>Bay (auto-assigns that bay's camera)</label>
+      <select id="baySel"></select>
+      <div class="form-row">
+        <div>
+          <label>Vehicle Type</label>
+          <select id="vehType">
+            <option>Car</option><option>Bike</option><option>SUV</option>
+            <option>Truck</option><option>Scooter</option><option>Other</option>
+          </select>
+        </div>
+        <div>
+          <label>Plate Number</label>
+          <input id="plate" placeholder="e.g. MH-12-CD-5678">
+        </div>
+      </div>
+      <label>Model</label>
+      <input id="model" placeholder="e.g. Maruti Swift">
+      <div class="form-row">
+        <div>
+          <label>Customer Name</label>
+          <input id="custName" placeholder="Full name">
+        </div>
+        <div>
+          <label>Customer Phone (portal login)</label>
+          <input id="custPhone" placeholder="e.g. 9876500003">
+        </div>
+      </div>
+      <label>Service Description</label>
+      <input id="service" placeholder="e.g. Brake pad replacement">
+      <div class="form-row eta-ttl">
+        <div>
+          <label>ETA (minutes)</label>
+          <input id="eta" type="number" value="60" min="10">
+        </div>
+        <div>
+          <label>CCTV Link Duration</label>
+          <select id="ttl">
+            <option value="3600" selected>1 hour (Default)</option>
+            <option value="180">3 minutes</option>
+            <option value="60">1 minute</option>
+            <option value="30">30 seconds</option>
+          </select>
+        </div>
+      </div>
+      <div class="row mt">
+        <button class="btn" onclick="createJob()">Create Job Card + Generate Live Link</button>
+      </div>
+      <p class="muted mt">A secure viewing link is generated automatically and can be shared with the customer via SMS or WhatsApp.</p>
+    </div>
+
+    <!-- Bay map -->
+    <div class="card">
+      <h2>Live Bay Status</h2>
+      <div id="bayMap"></div>
+    </div>
+  </div>
+
+  <!-- Job cards table -->
+  <div class="card mt">
+    <div class="row">
+      <h2 style="margin:0">Job Cards & Generated CCTV Links</h2>
+    </div>
+    <div class="table-wrap">
+      <table class="job-table">
+        <thead>
+          <tr>
+            <th>Job</th><th>Center / Bay</th><th>Vehicle</th><th>Customer</th>
+            <th>Status</th><th>CCTV Link</th><th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="jobRows"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+let state = null;
+const $ = id => document.getElementById(id);
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2600);
+}
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m > 0 ? `${m}m ${String(s).padStart(2,'0')}s` : `${s}s`;
+}
+function absUrl(u) { return location.origin + u; }
+
+async function loadState() {
+  state = await (await fetch('/api/state')).json();
+  renderCenters(); renderBays(); renderJobs();
+}
+
+/* Custom dark-themed dropdowns (syncs with native <select>) */
+const customSelects = new Map();
+
+function closeAllSelects(except) {
+  customSelects.forEach(({ wrap }) => {
+    if (wrap !== except) wrap.classList.remove('open');
+  });
+}
+
+document.addEventListener('click', e => {
+  if (!e.target.closest('.cselect')) closeAllSelects(null);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeAllSelects(null);
+});
+
+function enhanceSelect(sel) {
+  if (customSelects.has(sel)) { syncCustomSelect(sel); return; }
+  const wrap = document.createElement('div');
+  wrap.className = 'cselect';
+  sel.parentNode.insertBefore(wrap, sel);
+  sel.classList.add('cselect-native');
+  sel.tabIndex = -1;
+  wrap.appendChild(sel);
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'cselect-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.innerHTML = `<span class="cselect-value"></span>
+    <svg class="cselect-arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M5 7.5L10 12.5L15 7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`;
+
+  const menu = document.createElement('div');
+  menu.className = 'cselect-menu';
+  menu.setAttribute('role', 'listbox');
+
+  trigger.addEventListener('click', () => {
+    const opening = !wrap.classList.contains('open');
+    closeAllSelects(wrap);
+    wrap.classList.toggle('open', opening);
+  });
+
+  wrap.appendChild(trigger);
+  wrap.appendChild(menu);
+  customSelects.set(sel, { wrap, trigger, menu });
+  sel.addEventListener('change', () => syncCustomSelect(sel));
+  syncCustomSelect(sel);
+}
+
+function syncCustomSelect(sel) {
+  const entry = customSelects.get(sel);
+  if (!entry) return;
+  const { wrap, trigger, menu } = entry;
+  const valSpan = trigger.querySelector('.cselect-value');
+  const opts = Array.from(sel.options);
+  const active = opts.find(o => o.value === sel.value) || opts.find(o => !o.disabled) || opts[0];
+  valSpan.textContent = active ? active.textContent : '—';
+
+  menu.innerHTML = '';
+  opts.forEach(opt => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cselect-option' + (opt.value === sel.value ? ' selected' : '');
+    btn.textContent = opt.textContent;
+    btn.disabled = opt.disabled;
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', opt.value === sel.value ? 'true' : 'false');
+    btn.addEventListener('click', () => {
+      if (opt.disabled) return;
+      sel.value = opt.value;
+      wrap.classList.remove('open');
+      sel.dispatchEvent(new Event('change'));
+    });
+    menu.appendChild(btn);
+  });
+}
+
+function initAllSelects() {
+  document.querySelectorAll('select').forEach(enhanceSelect);
+}
+
+function renderCenters() {
+  const sel = $('centerSel');
+  const prev = sel.value;
+  const html = state.centers.map(c => `<option value="${c.id}">${c.name} — ${c.city}</option>`).join('');
+  if (sel.innerHTML !== html) {
+    sel.innerHTML = html;
+    if (prev && state.centers.some(c => c.id === prev)) sel.value = prev;
+  }
+  sel.onchange = renderBayOptions;
+  renderBayOptions();
+  enhanceSelect(sel);
+}
+function renderBayOptions() {
+  const c = state.centers.find(x => x.id === $('centerSel').value) || state.centers[0];
+  const sel = $('baySel');
+  const prev = sel.value;
+  const html = c.bays.map(b => {
+    const free = b.status === 'free';
+    return `<option value="${b.id}" ${free ? '' : 'disabled'}>${b.name} [${b.camera}] ${free ? '— free' : '— occupied'}</option>`;
+  }).join('');
+  if (sel.innerHTML !== html) {
+    sel.innerHTML = html;
+    const prevOpt = prev ? Array.from(sel.options).find(o => o.value === prev && !o.disabled) : null;
+    if (prevOpt) {
+      sel.value = prev;
+    } else {
+      const firstFree = Array.from(sel.options).find(o => !o.disabled);
+      if (firstFree) sel.value = firstFree.value;
+    }
+  }
+  enhanceSelect(sel);
+}
+
+const openCenters = new Set();
+let centersInitialized = false;
+
+function toggleCenter(id) {
+  if (openCenters.has(id)) openCenters.delete(id);
+  else openCenters.add(id);
+  const el = document.querySelector(`.center-group[data-center="${id}"]`);
+  if (el) el.classList.toggle('open', openCenters.has(id));
+}
+
+function renderBays() {
+  if (!centersInitialized) {
+    centersInitialized = true;
+    state.centers.forEach((c, idx) => {
+      if (idx === 0 || c.bays.some(b => b.currentJobId)) openCenters.add(c.id);
+    });
+  }
+  $('bayMap').innerHTML = state.centers.map(c => {
+    const liveCount = c.bays.filter(b => b.currentJobId).length;
+    const freeCount = c.bays.length - liveCount;
+    const isOpen = openCenters.has(c.id);
+    return `<div class="center-group ${isOpen ? 'open' : ''}" data-center="${c.id}">
+      <button type="button" class="center-toggle" onclick="toggleCenter('${c.id}')">
+        <span class="center-title">${c.name} <span class="muted">· ${c.city}</span></span>
+        <span class="center-meta">
+          ${liveCount ? `<span class="badge green">${liveCount} LIVE</span>` : ''}
+          <span class="badge grey">${freeCount} FREE</span>
+          <svg class="center-arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 7.5L10 12.5L15 7.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+      </button>
+      <div class="grid cols-2 center-bays" style="gap:12px">
+        ${c.bays.map(b => {
+          const job = b.currentJobId ? state.jobs.find(j => j.id === b.currentJobId) : null;
+          return `<div class="bay-tile">
+            <div class="bay-tile-head">
+              <strong class="bay-tile-name">📷 ${b.name}</strong>
+              <span class="badge ${job ? 'green' : 'grey'}">${job ? '● LIVE' : 'FREE'}</span>
+            </div>
+            ${job ? `<p class="bay-tile-body">${job.vehicleType}: ${job.model} (${job.plate})<br>Job ${job.id} — ${job.service}</p>` : '<p class="bay-tile-body">No active job</p>'}
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderJobs() {
+  $('jobRows').innerHTML = state.jobs.slice().reverse().map(j => {
+    let linkCell = '<span class="muted">none</span>';
+    if (j.link) {
+      const cls = j.link.state === 'active' ? 'green' : j.link.state === 'expired' ? 'red' : 'amber';
+      const label = j.link.state === 'active' ? `ACTIVE · ${fmtTime(j.link.remainingSeconds)} left`
+                  : j.link.state === 'expired' ? 'EXPIRED' : 'REVOKED';
+      linkCell = `<span class="badge ${cls}">${label}</span>`;
+      if (j.link.state === 'active') {
+        linkCell += `<div class="link-box"><span class="url mono">${absUrl(j.link.url)}</span>
+          <button class="btn small secondary" onclick="copyLink('${absUrl(j.link.url).replace(/'/g,"\\'")}')">Copy</button></div>`;
+      }
+    }
+    const done = j.status === 'completed';
+    return `<tr>
+      <td data-label="Job"><div><strong>${j.id}</strong><br><span class="muted">${j.service}</span></div></td>
+      <td data-label="Center / Bay"><div>${j.centerName}<br><span class="muted">${j.bayName} · ${j.camera}</span></div></td>
+      <td data-label="Vehicle"><div>${j.vehicleType}<br><span class="muted">${j.model} · ${j.plate}</span></div></td>
+      <td data-label="Customer"><div>${j.customerName}<br><span class="muted mono">${j.customerPhone}</span></div></td>
+      <td data-label="Status"><span class="badge ${done ? 'grey' : 'blue'}">${done ? 'COMPLETED' : 'IN PROGRESS'}</span></td>
+      <td data-label="CCTV Link">${linkCell}</td>
+      <td data-label="Actions">
+        <div class="row">
+          ${done ? '<span class="muted">—</span>' : `
+            <button class="btn small" onclick="regenLink('${j.id}')">Generate Link</button>
+            <button class="btn small danger" onclick="revokeLink('${j.id}')" ${j.link && j.link.state === 'active' ? '' : 'disabled'}>Revoke</button>
+            <button class="btn small success" onclick="completeJob('${j.id}')">Complete Job</button>`}
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function createJob() {
+  const body = {
+    centerId: $('centerSel').value, bayId: $('baySel').value,
+    vehicleType: $('vehType').value, plate: $('plate').value || '—',
+    model: $('model').value || '—', customerName: $('custName').value || 'Walk-in customer',
+    customerPhone: $('custPhone').value.trim(), service: $('service').value || 'General service',
+    etaMinutes: Number($('eta').value) || 60, autoLink: true
+  };
+  if (!body.customerPhone) return toast('⚠️ Customer phone is required (used for portal login)');
+  const r = await fetch('/api/jobs', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ ...body, ttlSeconds: Number($('ttl').value) })
+  });
+  const data = await r.json();
+  if (data.error) return toast('❌ ' + data.error);
+  // apply chosen TTL: regenerate link with selected ttl
+  await fetch(`/api/jobs/${data.job.id}/link`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ ttlSeconds: Number($('ttl').value) })
+  });
+  ['plate','model','custName','custPhone','service'].forEach(id => $(id).value = '');
+  toast(`✅ Job ${data.job.id} created — live CCTV link generated`);
+  loadState();
+}
+
+async function regenLink(jobId) {
+  const ttl = Number($('ttl').value);
+  const r = await (await fetch(`/api/jobs/${jobId}/link`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ ttlSeconds: ttl })
+  })).json();
+  toast(r.url ? `🔗 New link for ${jobId} — expires in ${fmtTime(ttl)}` : '❌ Could not generate link');
+  loadState();
+}
+async function revokeLink(jobId) {
+  await fetch(`/api/jobs/${jobId}/revoke`, { method: 'POST' });
+  toast(`🚫 Link revoked for ${jobId}`);
+  loadState();
+}
+async function completeJob(jobId) {
+  await fetch(`/api/jobs/${jobId}/complete`, { method: 'POST' });
+  toast(`🏁 Job ${jobId} completed — viewing window closed`);
+  loadState();
+}
+function copyLink(url) {
+  navigator.clipboard.writeText(url).then(() => toast('📋 Link copied — share with customer'));
+}
+
+initAllSelects();
+loadState();
+setInterval(loadState, 5000); // refresh countdowns & statuses
+</script>
+</body>
+</html>

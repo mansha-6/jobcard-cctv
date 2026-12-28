@@ -31,9 +31,8 @@ Seeded demo logins (customer phone numbers): `9876500001`, `9876500002`.
    owner side) → the watch page **immediately blocks the feed** and shows
    "Link Expired / Revoked". The customer portal shows the same state.
 4. Point out the security properties: the token is **HMAC-signed** (tampering →
-   `invalid`), expiry is enforced **server-side** (re-validated every 5 s), and
+   `invalid`), expiry is enforced **server-side** (re-validated every 2 s), and
    only **one active link per job** (regenerating revokes the old one).
-5. Click **↺ Reset Demo Data** to restore the seeded state before the next run.
 
 ## How it works
 
@@ -76,7 +75,7 @@ Validation order in `verifyToken()` (server.js):
 | Signed token in URL | Same pattern — signed URLs are exactly how CDN/stream auth works (e.g. HLS with signed playlist URLs, `hls.js` + token, or short-lived JWT in the WebRTC signaling handshake) |
 | In-memory mock DB | PostgreSQL (job cards, centers, bays, cameras, links) + Redis for revocation lists |
 | Phone-number "login" | OTP verification (SMS/WhatsApp) before revealing links; link delivery via SMS/WhatsApp deep link |
-| 5 s re-validation poll | Keep poll + optionally WebSocket push for instant revocation |
+| 2 s re-validation poll | Keep poll + optionally WebSocket push for instant revocation |
 | Single Node process | API service + media gateway per center; NVR/DVR integration where cameras already exist |
 
 **Key production considerations**
@@ -96,7 +95,8 @@ public/index.html    Landing page (concept overview)
 public/owner.html    Service owner portal (job cards + link management)
 public/customer.html Customer portal (phone lookup + link states)
 public/watch.html    Live view page (simulated CCTV canvas + countdown)
-public/styles.css    Shared dark theme
+public/styles.css    Shared light & dark theme styles
+public/theme.js      Light/dark theme toggle (persisted in localStorage)
 ```
 
 ## Configuration
